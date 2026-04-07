@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Neon Motor Survivor</title>
+
+<style>
+body{margin:0;background:#000;overflow:hidden;font-family:Arial,sans-serif}
+canvas{display:block}
+#ui{
+  position:absolute;top:12px;left:12px;
+  padding:10px 14px;
+  color:#0ff;
+  background:rgba(0,0,0,.65);
+  border:1px solid #0ff;
+  border-radius:8px;
+  font-size:13px;
+  z-index:10
+}
+.overlay{
+  position:fixed;inset:0;
+  background:rgba(0,0,0,.92);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex-direction:column;
+  z-index:99
+}
+h1{color:#0ff;text-shadow:0 0 30px #0ff}
+.bigScore{
+  font-size:64px;
+  color:#0ff;
+  text-shadow:0 0 40px #0ff;
+}
+.killScore{
+  margin-top:10px;
+  font-size:32px;
+  color:#ff5577;
+}
+.levelText{
+  position:fixed;
+  inset:0;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  font-size:48px;
+  color:#0ff;
+  text-shadow:0 0 35px #0ff;
+  background:rgba(0,0,0,.5);
+  z-index:50;
+}
+button{
+  margin-top:30px;
+  padding:16px 44px;
+  font-size:18px;
+  background:#0ff;
+  color:#000;
+  border:none;
+  border-radius:6px;
+  font-weight:bold;
+  cursor:pointer;
+}
+</style>
+</head>
+
+<body>
+
+<div id="ui"></div>
+
+<div id="menu" class="overlay">
+  <h1 id="title">NEON MOTOR SURVIVOR</h1>
+  <div id="scoreBoard" style="display:none;text-align:center">
+    <div class="bigScore" id="finalScore">0</div>
+    <div class="killScore" id="finalKills">0 KILL</div>
+  </div>
+  <button id="start">BAŞLAT</button>
+</div>
+
+<div id="levelOverlay" class="levelText" style="display:none"></div>
+
+<canvas id="game"></canvas>
+
+<script>
+// ================= AUDIO =================
+let audioCtx=null;
+function playTone(freq=440,d=0.15,type="sine"){
+  if(!audioCtx)return;
+  const o=audioCtx.createOscillator();
+  const g=audioCtx.createGain();
+  o.type=type;o.frequency.value=freq;
+  g.gain.value=0.0001;
+  g.gain.exponentialRampToValueAtTime(0.15,audioCtx.currentTime+0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001,audioCtx.currentTime+d);
+  o.connect(g);g.connect(audioCtx.destination);
+  o.start();o.stop(audioCtx.currentTime+d);
+}
+const sfx={
+  start:()=>playTone(600,0.2),
+  kill:()=>playTone(300,0.12,"square"),
+  boss:()=>playTone(120,0.3,"sawtooth"),
+  level:()=>playTone(800,0.25),
+  gameover:()=>playTone(180,0.4,"triangle")
+};
+
+// ================= SETUP =================
+const canvas=game,ctx=canvas.getContext("2d");
+canvas.width=innerWidth;canvas.height=innerHeight;
+window.onresize=()=>{canvas.width=innerWidth;canvas.height=innerHeight};
+
+const ARENA=2600,SPEED=3.8;
+let running=false,level=1,state="menu";
+let score=0,scoreTimer=0,kills=0;
+let player,bots=[],obstacles=[];
+let joyActive=false,joyX=0,joyY=0,joyDX=0,joyDY=0;
+
+// ================= MOTOR =================
+class Motor{
+  constructor(x,y,c,t){
+    this.x=x;this.y=y;this.c=c;this.t=t;
+    this.a=Math.random()*Math.PI*2;
+    this.tr=[];this.d=false;this.f=1;
+    this.sp=t==="player"?120:0;
+    this.s=t==="boss"?1.4:1;
+  }
+  u(){
+    if(this.d){this.f-=0.04;return;}
+    if(this.sp>0)this.sp--;
+    this.tr.push({x:this.x,y:this.y});
+    if(this.tr.length>(this.t==="boss"?260:180))this.tr.shift();
+    if(this.t!=="player"){
+      const tp=this.t==="boss"?0.03:0.05;
+      const ta=Math.atan2(player.y-this.y,player.x-this.x);
+      this.a+=(ta-this.a)*tp;
+    }
+    if(this.t==="player"&&joyActive)this.a=Math.atan2(joyDY,joyDX);
+    this.x+=Math.cos(this.a)*SPEED;
+    this.y+=Math.sin(this.a)*SPEED;
+  }
+  d2(){
+    if(this.f<=0)return;
+    ctx.globalAlpha=this.f;
+    ctx.strokeStyle=this.c;ctx.shadowColor=this.c;
+    ctx.shadowBlur=16;ctx.lineWidth=this.t==="boss"?9:6;
+    ctx.beginPath();
+    this.tr.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(this.x,this.y);
+    ctx.rotate(this.a);ctx.scale(this.s,this.s);
+    ctx.fillStyle=this.c;ctx.fillRect(-16,-5,32,10);
+    ctx.fillStyle="#111";
+    ctx.beginPath();ctx.arc(-18,0,5,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.arc(18,0,5,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle="#0ff";ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(10,-6);ctx.lineTo(22,-12);ctx.stroke();
+    ctx.fillStyle="#0ff";
+    ctx.beginPath();ctx.arc(14,-12,6,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+    if(this.sp>0){
+      ctx.strokeStyle="#0ff";
+      ctx.beginPath();
+      ctx.arc(this.x,this.y,26,0,Math.PI*2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+  }
+}
+
+// ================= LEVEL =================
+function showLevel(text){
+  levelOverlay.innerText=text;
+  levelOverlay.style.display="flex";
+  sfx.level();
+  setTimeout(()=>levelOverlay.style.display="none",1500);
+}
+function initLevel(){
+  player=new Motor(ARENA/2,ARENA/2,"#0ff","player");
+  bots=[];obstacles=[];
+  for(let i=0;i<4+level;i++)bots.push(new Motor(Math.random()*ARENA,Math.random()*ARENA,"#f0f","bot"));
+  if(level>=3)bots.push(new Motor(Math.random()*ARENA,Math.random()*ARENA,"#ff0","boss"));
+  for(let i=0;i<6+level;i++)
+    obstacles.push({x:Math.random()*(ARENA-300)+150,y:Math.random()*(ARENA-300)+150,w:80,h:80});
+  showLevel("LEVEL "+level);
+}
+
+// ================= COLLISION =================
+function check(){
+  const live=[player,...bots.filter(b=>!b.d)];
+  live.forEach(a=>{
+    if(a.t==="player"&&a.sp>0)return;
+    if(a.x<0||a.y<0||a.x>ARENA||a.y>ARENA)a.d=true;
+    obstacles.forEach(o=>{
+      if(a.x>o.x&&a.x<o.x+o.w&&a.y>o.y&&a.y<o.y+o.h)a.d=true;
+    });
+    live.forEach(b=>{
+      if(a===b)return;
+      b.tr.forEach(p=>{
+        if(Math.hypot(a.x-p.x,a.y-p.y)<6){
+          a.d=true;
+          if(a.t!=="player"&&b.t==="player"){
+            kills++;
+            score+=a.t==="boss"?500:100;
+            a.t==="boss"?sfx.boss():sfx.kill();
+          }
+        }
+      });
+    });
+  });
+  if(player.d){
+    sfx.gameover();
+    running=false;state="menu";
+    menu.style.display="flex";
+    scoreBoard.style.display="block";
+    finalScore.innerText=score;
+    finalKills.innerText=kills+" KILL";
+    title.innerText="GAME OVER";
+    start.innerText="TEKRAR";
+    level=1;score=kills=0;
+  }
+  if(bots.filter(b=>!b.d).length===0&&running){
+    running=false;
+    showLevel("LEVEL "+level+" TAMAMLANDI");
+    setTimeout(()=>{level++;initLevel();running=true;},1600);
+  }
+}
+
+// ================= LOOP =================
+function loop(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  if(running){
+    scoreTimer++;if(scoreTimer>=60){score++;scoreTimer=0;}
+    const hw=canvas.width/2,hh=canvas.height/2;
+    const cx=Math.min(Math.max(player.x,hw),ARENA-hw);
+    const cy=Math.min(Math.max(player.y,hh),ARENA-hh);
+    ctx.save();ctx.translate(-cx+hw,-cy+hh);
+    ctx.strokeStyle="#ff8800";ctx.lineWidth=18;
+    ctx.strokeRect(0,0,ARENA,ARENA);
+    obstacles.forEach(o=>{
+      ctx.fillStyle="rgba(255,0,80,.85)";
+      ctx.shadowBlur=20;ctx.shadowColor="#ff0055";
+      ctx.fillRect(o.x,o.y,o.w,o.h);
+    });
+    player.u();bots.forEach(b=>b.u());
+    player.d2();bots.forEach(b=>b.d2());
+    ctx.restore();
+    check();
+    ui.innerText=`LEVEL ${level} | PUAN ${score} | KILL ${kills}`;
+  }
+  if(joyActive){
+    ctx.beginPath();ctx.strokeStyle="#0ff";
+    ctx.arc(joyX,joyY,40,0,Math.PI*2);ctx.stroke();
+    ctx.beginPath();ctx.fillStyle="#0ff";
+    ctx.arc(joyX+joyDX*0.6,joyY+joyDY*0.6,10,0,Math.PI*2);ctx.fill();
+  }
+  requestAnimationFrame(loop);
+}
+
+// ================= INPUT =================
+addEventListener("mousemove",e=>{
+  if(running&&!joyActive)
+    player.a=Math.atan2(e.clientY-canvas.height/2,e.clientX-canvas.width/2);
+});
+canvas.addEventListener("touchstart",e=>{
+  audioCtx=audioCtx||new AudioContext();
+  const t=e.touches[0];
+  joyActive=true;joyX=t.clientX;joyY=t.clientY;
+});
+canvas.addEventListener("touchmove",e=>{
+  const t=e.touches[0];
+  joyDX=t.clientX-joyX;joyDY=t.clientY-joyY;
+},{passive:true});
+canvas.addEventListener("touchend",()=>{joyActive=false;joyDX=joyDY=0});
+
+// ================= START =================
+start.onclick=()=>{
+  audioCtx=audioCtx||new AudioContext();
+  sfx.start();
+  menu.style.display="none";
+  scoreBoard.style.display="none";
+  title.innerText="NEON MOTOR SURVIVOR";
+  initLevel();running=true;
+};
+
+loop();
+</script>
+</body>
+</html>
